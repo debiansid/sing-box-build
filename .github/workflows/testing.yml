@@ -240,12 +240,14 @@ jobs:
           $FULL_VER = "${{ needs.calculate_version.outputs.full_version }}"
 
           go build -v -trimpath -o dist/sing-box.exe -tags "$env:BUILD_TAGS" `
-            -ldflags "-X=runtime.godebugDefault=asynctimerchan=1 -X 'github.com/sagernet/sing-box/constant.Version=$FULL_VER' -checklinkname=0 -H windowsgui -s -w -buildid=" `
+            -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=$FULL_VER' -checklinkname=0 -H windowsgui -s -w -buildid=" `
             ./cmd/sing-box
 
           go build -v -trimpath -o dist/sing-box-cli.exe -tags "$env:BUILD_TAGS" `
-            -ldflags "-X=runtime.godebugDefault=asynctimerchan=1 -X 'github.com/sagernet/sing-box/constant.Version=$FULL_VER' -checklinkname=0 -s -w -buildid=" `
+            -ldflags "-X 'github.com/sagernet/sing-box/constant.Version=$FULL_VER' -checklinkname=0 -s -w -buildid=" `
             ./cmd/sing-box
+
+          ./dist/sing-box-cli.exe version
         env:
           CGO_ENABLED: "0"
           GOOS: windows

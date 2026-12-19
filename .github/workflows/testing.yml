@@ -133,11 +133,23 @@ jobs:
           cache-dependency-path: source/go.sum
 
       - name: Setup Android NDK
-        if: matrix.os == 'android'
+        if: matrix.type == 'android'
         id: setup-ndk
         uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
         with:
           ndk-version: r29
+          add-to-path: true
+          local-cache: false
+
+      # sing-ffi (experimental/libbox/ffi.json) and SFA's build.gradle.kts both pin
+      # NDK 28.0.13004108 (= r28); sing-ffi rejects an ANDROID_NDK_HOME whose
+      # Pkg.Revision does not match exactly, so SFA cannot reuse the r29 above.
+      - name: Setup Android NDK (SFA)
+        if: matrix.type == 'sfa' && (inputs.build == 'All' || inputs.build == 'SFA')
+        id: setup-ndk-sfa
+        uses: nttld/setup-ndk@ed92fe6cadad69be94a966a7ee3271275e62f779 # v1.6.0
+        with:
+          ndk-version: r28
           add-to-path: true
           local-cache: false
 
@@ -147,6 +159,33 @@ jobs:
         with:
           distribution: 'temurin'
           java-version: '17'
+
+      # sing-ffi generates Kotlin bindings and needs kotlinc on PATH
+      # (mirrors upstream sagernet/sing-box build_android_library).
+      - name: Cache Kotlin
+        if: matrix.type == 'sfa' && (inputs.build == 'All' || inputs.build == 'SFA')
+        id: cache-kotlin
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/kotlinc
+          key: kotlin-compiler-linux-2.4.10
+
+      - name: Setup Kotlin
+        if: matrix.type == 'sfa' && (inputs.build == 'All' || inputs.build == 'SFA') && steps.cache-kotlin.outputs.cache-hit != 'true'
+        working-directory: ${{ runner.temp }}
+        run: |-
+          set -euo pipefail
+          curl -fsSL --retry 3 https://github.com/JetBrains/kotlin/releases/download/v2.4.10/kotlin-compiler-2.4.10.zip -o kotlin.zip
+          echo '473dd66c7a3ef4b182065b3da670466c1bf2773a9dbb0ed8b33a39fe9d4f876d  kotlin.zip' | sha256sum -c -
+          unzip -q kotlin.zip
+          rm kotlin.zip
+
+      - name: Configure Kotlin
+        if: matrix.type == 'sfa' && (inputs.build == 'All' || inputs.build == 'SFA')
+        working-directory: ${{ runner.temp }}
+        run: |-
+          echo "$PWD/kotlinc/bin" >> "$GITHUB_PATH"
+          echo "KOTLIN_HOME=$PWD/kotlinc" >> "$GITHUB_ENV"
 
       - name: Cache Gradle
         if: matrix.type == 'sfa' && (inputs.build == 'All' || inputs.build == 'SFA')
@@ -184,10 +223,8 @@ jobs:
           TAGS='with_quic,with_utls,with_clash_api,badlinkname,tfogo_checklinkname0'
           echo "BUILD_TAGS=${TAGS}" >> "${GITHUB_ENV}"
 
-      - name: Set build tags (SFA)
-        if: matrix.type == 'sfa'
-        run: |-
-          echo "BUILD_TAGS=with_quic,with_utls,with_clash_api,with_conntrack,without_badtls,badlinkname,tfogo_checklinkname0" >> "${GITHUB_ENV}"
+      # No BUILD_TAGS for SFA: sing-ffi takes tags/ldflags from
+      # source/experimental/libbox/ffi.json and has no CLI/env override for them.
 
       - name: Set build tags (Windows)
         if: runner.os == 'Windows'
@@ -254,38 +291,38 @@ jobs:
           GOARCH: amd64
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
+      # Upstream migrated libbox bindings from gomobile to sing-ffi
+      # (sagernet f084c7b "Migrate libbox bindings to sing-ffi"): lib_install
+      # and the gomobile dependency are gone. `make lib_android` runs
+      # `go tool sing-ffi build experimental/libbox/ffi.json --platform android`,
+      # producing libbox.aar (min_sdk 24) + libbox-legacy.aar (min_sdk 21),
+      # java_package io.nekohasekai.libbox, into OUT. ffi.json owns the build
+      # tags/ldflags; VERSION is injected as constant.Version via --set.
       - name: Build libbox.aar (SFA)
         if: matrix.type == 'sfa' && (inputs.build == 'All' || inputs.build == 'SFA')
         working-directory: source
         run: |
-         mkdir -p ../SFA/app/libs/
-         make lib_install
-         FULL_VER="${{ needs.calculate_version.outputs.full_version }}"
-         CC=${ANDROID_NDK_HOME}/toolchains/llvm/prebuilt/linux-x86_64/bin/aarch64-linux-android35-clang
-
-         CGO_ENABLED=1 CC=${CC} gomobile bind -v \
-           -target android \
-           -androidapi 23 \
-           -javapkg=io.nekohasekai \
-           -libname=box \
-           -trimpath  \
-           -buildvcs=false \
-           -ldflags "-X github.com/sagernet/sing-box/constant.Version=${FULL_VER} -s -w -buildid= -checklinkname=0" \
-           -tags "${BUILD_TAGS}" \
-           ./experimental/libbox
-
-         cp libbox.aar ../SFA/app/libs/
+          set -xeuo pipefail
+          mkdir -p ../SFA/app/libs/
+          make lib_android VERSION="${FULL_VER}" OUT=../SFA/app/libs
+          ls -lh ../SFA/app/libs/libbox.aar ../SFA/app/libs/libbox-legacy.aar
         env:
-         ANDROID_NDK_HOME: ${{ steps.setup-ndk.outputs.ndk-path }}
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk-sfa.outputs.ndk-path }}
+          FULL_VER: "${{ needs.calculate_version.outputs.full_version }}"
+          GOTOOLCHAIN: local
 
       - name: Build SFA APK
         if: matrix.type == 'sfa' && (inputs.build == 'All' || inputs.build == 'SFA')
         working-directory: SFA
         run: |
-         sed -i '/signingConfigs {/,/^    }/d' app/build.gradle.kts
-         sed -i '/signingConfig = signingConfigs/d' app/build.gradle.kts
-         chmod +x ./gradlew
-         ./gradlew --build-cache --parallel :app:assembleOtherRelease && ./gradlew --stop
+          set -xeuo pipefail
+          sed -i '/signingConfigs {/,/^    }/d' app/build.gradle.kts
+          sed -i '/signingConfig = signingConfigs/d' app/build.gradle.kts
+          chmod +x ./gradlew
+          ./gradlew --build-cache --parallel :app:assembleOtherRelease && ./gradlew --stop
+        env:
+          # SFA build.gradle.kts: ndkVersion 28.0.13004108, ndkPath from this env.
+          ANDROID_NDK_HOME: ${{ steps.setup-ndk-sfa.outputs.ndk-path }}
 
       - name: Sign SFA
         if: matrix.type == 'sfa' && (inputs.build == 'All' || inputs.build == 'SFA')

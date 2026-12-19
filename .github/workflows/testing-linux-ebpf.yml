@@ -71,7 +71,7 @@ jobs:
           name: ebpf-verifier
           path: verifier.log
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
 
   # Runs the real binary as root and requires that deep diagnostics can verify
   # map occupancy, so "map health unverified" fails here instead of on a device.
@@ -222,4 +222,4 @@ jobs:
             sing-box.log
             deep.json
           if-no-files-found: warn
-          retention-days: 14
+          retention-days: 1
